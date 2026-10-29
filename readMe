@@ -1,0 +1,42 @@
+Secure Client–Server Messaging Demo (Java)
+
+Requirements:
+- Java 11 or newer (X25519 support).
+- All files in the same folder.
+
+Compile:
+    javac *.java
+
+Run in terminal 1:
+    java Server
+
+Run in terminal 2:
+    java Client
+
+For a client connecting to another machine:
+    java Client <server-hostname-or-IP> 5000
+Allow TCP port 5000 through the relevant firewall only in a trusted lab environment.
+
+Commands available on either endpoint:
+    /crypto on     Encrypt subsequent outgoing messages with AES-GCM
+    /crypto off    Send subsequent outgoing messages as plaintext
+    /song          Send Cancion.LINES one line at a time
+    /stop-song     Interrupt automatic song sending
+    /exit          Close the connection
+
+Messages are typed normally and sent when Enter is pressed.
+Received message format:
+    [Recibido - HH:mm:ss] [Texto plano] : message
+or:
+    [Recibido - HH:mm:ss] [Cifrado recibido] <base64 packet>
+    [Descifrado local - HH:mm:ss] : original message
+
+Cryptography notes:
+- The chat perf orms X25519 key agreement at connection setup.
+- It derives an AES key with SHA-256 for demo simplicity; production protocols should use HKDF.
+- AES-GCM provides encryption and integrity/authenticity of each message under the shared key.
+- This demo does NOT authenticate the identity of the peer. An active MITM can substitute public keys.
+- Do not expose this demo to untrusted networks or use it to protect real data.
+- DiffieHellman.java is a separate educational example using tiny, insecure parameters.
+- The chat uses X25519, which is a modern Diffie–Hellman-family key agreement, not the toy parameters in DiffieHellman.java.
+- For a production system, use TLS or a vetted protocol/library rather than designing your own protocol.
