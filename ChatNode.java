@@ -39,8 +39,7 @@ public class ChatNode {
             System.out.println("  /crypto on   encrypt subsequent messages");
             System.out.println("  /crypto off  send subsequent messages as plaintext");
             System.out.println("  /song        send the song line by line (demo)");
-            System.out.println("  /stopsong    stop automatic song sending");
-            System.out.println("  /stop-song   alias for /stopsong");
+            System.out.println("  Any keyboard input stops song sending");
             System.out.println("  /exit        close the connection");
             System.out.println("Note: each received message indicates PLAIN or ENCRYPTED.\n");
 
@@ -49,8 +48,13 @@ public class ChatNode {
             receiver.start();
 
             Scanner scanner = new Scanner(System.in, StandardCharsets.UTF_8);
+
             while (!socket.isClosed() && scanner.hasNextLine()) {
                 String message = scanner.nextLine();
+                if (isSongRunning()) {
+                    stopSong();
+                    continue;
+                }
                 if (message.equalsIgnoreCase("/exit")) {
                     stopSong();
                     out.println("SYS:EXIT");
@@ -68,6 +72,9 @@ public class ChatNode {
                     sendMessage(message);
                 }
             }
+
+            scanner.close();
+            
         } catch (Exception e) {
             System.err.println("Error in " + role + ": " + e.getMessage());
         } finally {
@@ -210,6 +217,11 @@ public class ChatNode {
             current.interrupt();
             System.out.println("[System] Stop requested for song sending.");
         }
+    }
+
+    private boolean isSongRunning() {
+        Thread current = songThread;
+        return current != null && current.isAlive();
     }
 
     private static String now() {
