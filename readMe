@@ -21,10 +21,13 @@ Commands available on either endpoint:
     /crypto on     Encrypt subsequent outgoing messages with AES-GCM
     /crypto off    Send subsequent outgoing messages as plaintext
     /song          Send Cancion.LINES one line at a time
-    /stop-song     Interrupt automatic song sending
+    /stopsong      Interrupt automatic song sending
+    /stop-song     Alias for /stopsong
     /exit          Close the connection
 
 Messages are typed normally and sent when Enter is pressed.
+While a song is being sent, commands are still read from the keyboard. Use
+/stopsong (or /stop-song) to interrupt it.
 Received message format:
     [Recibido - HH:mm:ss] [Texto plano] : message
 or:

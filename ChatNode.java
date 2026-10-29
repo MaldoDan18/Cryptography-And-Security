@@ -35,13 +35,14 @@ public class ChatNode {
             // a real deployment needs peer authentication to prevent MITM attacks.
             establishSharedKey();
 
-            System.out.println("\nConexión lista. Comandos:");
-            System.out.println("  /crypto on   activar cifrado para los mensajes siguientes");
-            System.out.println("  /crypto off  enviar mensajes siguientes en texto plano");
-            System.out.println("  /song        enviar la canción línea por línea (demo)");
-            System.out.println("  /stop-song   detener el envío automático");
-            System.out.println("  /exit        salir");
-            System.out.println("Nota: cada mensaje indica PLAIN o ENCRYPTED en la recepción.\n");
+            System.out.println("\nConnection ready. Commands:");
+            System.out.println("  /crypto on   encrypt subsequent messages");
+            System.out.println("  /crypto off  send subsequent messages as plaintext");
+            System.out.println("  /song        send the song line by line (demo)");
+            System.out.println("  /stopsong    stop automatic song sending");
+            System.out.println("  /stop-song   alias for /stopsong");
+            System.out.println("  /exit        close the connection");
+            System.out.println("Note: each received message indicates PLAIN or ENCRYPTED.\n");
 
             Thread receiver = new Thread(this::receiveLoop, "receiver");
             receiver.setDaemon(true);
@@ -55,21 +56,20 @@ public class ChatNode {
                     out.println("SYS:EXIT");
                     break;
                 } else if (message.equalsIgnoreCase("/crypto on")) {
-                    cryptoEnabled = true;
-                    System.out.println("[Sistema] Cifrado activado para tus mensajes salientes.");
+                    setCryptoEnabled(true, true);
                 } else if (message.equalsIgnoreCase("/crypto off")) {
-                    cryptoEnabled = false;
-                    System.out.println("[Sistema] Cifrado desactivado para tus mensajes salientes.");
+                    setCryptoEnabled(false, true);
                 } else if (message.equalsIgnoreCase("/song")) {
                     startSong();
-                } else if (message.equalsIgnoreCase("/stop-song")) {
+                } else if (message.equalsIgnoreCase("/stop-song")
+                        || message.equalsIgnoreCase("/stopsong")) {
                     stopSong();
                 } else if (!message.isEmpty()) {
                     sendMessage(message);
                 }
             }
         } catch (Exception e) {
-            System.err.println("Error en " + role + ": " + e.getMessage());
+            System.err.println("Error in " + role + ": " + e.getMessage());
         } finally {
             try { socket.close(); } catch (IOException ignored) {}
             stopSong();
@@ -85,7 +85,7 @@ public class ChatNode {
         out.println("KEY:" + localPublic);
         String peerLine = in.readLine();
         if (peerLine == null || !peerLine.startsWith("KEY:")) {
-            throw new IOException("No se recibió una clave pública válida.");
+            throw new IOException("A valid public key was not received.");
         }
         byte[] peerBytes = Base64.getDecoder().decode(peerLine.substring(4));
         PublicKey peerPublic = KeyFactory.getInstance("X25519")
@@ -100,12 +100,22 @@ public class ChatNode {
         byte[] derived = MessageDigest.getInstance("SHA-256").digest(sharedSecret);
         aesKey = new SecretKeySpec(derived, "AES");
 
-        System.out.println("[Crypto] Clave pública local enviada.");
-        System.out.println("[Crypto] Secreto compartido calculado localmente; no se transmite.");
-        System.out.println("[Crypto] Ambos extremos deberían derivar la misma clave.");
+        System.out.println("[Crypto] Local public key sent.");
+        System.out.println("[Crypto] Shared secret calculated locally; it was not transmitted.");
+        System.out.println("[Crypto] Both endpoints should derive the same key.");
     }
 
-    private void sendMessage(String plaintext) {
+    private synchronized void setCryptoEnabled(boolean enabled, boolean notifyPeer) {
+        cryptoEnabled = enabled;
+        System.out.println("[System] Encryption " + (enabled ? "enabled" : "disabled")
+                + " for subsequent outgoing messages.");
+        if (notifyPeer) {
+            out.println("SYS:CRYPTO:" + (enabled ? "ON" : "OFF"));
+            System.out.println("[System] The other endpoint was notified.");
+        }
+    }
+
+    private synchronized void sendMessage(String plaintext) {
         try {
             if (cryptoEnabled) {
                 byte[] nonce = new byte[12];
@@ -117,13 +127,13 @@ public class ChatNode {
                 System.arraycopy(nonce, 0, packet, 0, nonce.length);
                 System.arraycopy(ciphertext, 0, packet, nonce.length, ciphertext.length);
                 out.println("E:" + Base64.getEncoder().encodeToString(packet));
-                System.out.println("[Enviado - " + now() + "] [Cifrado localmente] " + plaintext);
+                System.out.println("[Sent - " + now() + "] [Encrypted locally] " + plaintext);
             } else {
                 out.println("P:" + Base64.getEncoder().encodeToString(plaintext.getBytes(StandardCharsets.UTF_8)));
-                System.out.println("[Enviado - " + now() + "] [Texto plano] " + plaintext);
+                System.out.println("[Sent - " + now() + "] [Plaintext] " + plaintext);
             }
         } catch (Exception e) {
-            System.err.println("No se pudo enviar el mensaje: " + e.getMessage());
+            System.err.println("Message could not be sent: " + e.getMessage());
         }
     }
 
@@ -132,16 +142,26 @@ public class ChatNode {
             String line;
             while ((line = in.readLine()) != null) {
                 if (line.equals("SYS:EXIT")) {
-                    System.out.println("[Sistema] El otro extremo cerró la conexión.");
+                    System.out.println("[System] The other endpoint closed the connection.");
                     break;
+                }
+                if (line.equals("SYS:CRYPTO:ON")) {
+                    setCryptoEnabled(true, false);
+                    System.out.println("[System] The other endpoint enabled encryption.");
+                    continue;
+                }
+                if (line.equals("SYS:CRYPTO:OFF")) {
+                    setCryptoEnabled(false, false);
+                    System.out.println("[System] The other endpoint disabled encryption.");
+                    continue;
                 }
                 if (line.startsWith("P:")) {
                     String plaintext = new String(Base64.getDecoder().decode(line.substring(2)), StandardCharsets.UTF_8);
-                    System.out.println("[Recibido - " + now() + "] [Texto plano] : " + plaintext);
+                    System.out.println("[Received - " + now() + "] [Plaintext] : " + plaintext);
                 } else if (line.startsWith("E:")) {
                     try {
                         byte[] packet = Base64.getDecoder().decode(line.substring(2));
-                        if (packet.length < 13) throw new IllegalArgumentException("paquete cifrado demasiado corto");
+                        if (packet.length < 13) throw new IllegalArgumentException("Encrypted packet is too short.");
                         byte[] nonce = new byte[12];
                         byte[] ciphertext = new byte[packet.length - 12];
                         System.arraycopy(packet, 0, nonce, 0, 12);
@@ -149,23 +169,23 @@ public class ChatNode {
                         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                         cipher.init(Cipher.DECRYPT_MODE, aesKey, new GCMParameterSpec(128, nonce));
                         String plaintext = new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
-                        System.out.println("[Recibido - " + now() + "] [Cifrado recibido] " + line.substring(2));
-                        System.out.println("[Descifrado local - " + now() + "] : " + plaintext);
+                        System.out.println("[Received - " + now() + "] [Encrypted] " + line.substring(2));
+                        System.out.println("[Locally decrypted - " + now() + "] : " + plaintext);
                     } catch (Exception ex) {
-                        System.out.println("[Recibido - " + now() + "] No se pudo autenticar/descifrar el mensaje.");
+                        System.out.println("[Received - " + now() + "] Message authentication/decryption failed.");
                     }
                 } else {
-                    System.out.println("[Sistema] Paquete desconocido recibido.");
+                    System.out.println("[System] Unknown packet received.");
                 }
             }
         } catch (IOException e) {
-            if (!socket.isClosed()) System.err.println("Conexión cerrada: " + e.getMessage());
+            if (!socket.isClosed()) System.err.println("Connection closed: " + e.getMessage());
         }
     }
 
     private void startSong() {
         if (songThread != null && songThread.isAlive()) {
-            System.out.println("[Sistema] Ya hay un envío de canción en curso.");
+            System.out.println("[System] A song is already being sent.");
             return;
         }
         songThread = new Thread(() -> {
@@ -175,10 +195,10 @@ public class ChatNode {
                     sendMessage(line);
                     Thread.sleep(1400);
                 }
-                System.out.println("[Sistema] Envío de canción terminado o detenido.");
+                System.out.println("[System] Song sending finished or was stopped.");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                System.out.println("[Sistema] Envío automático interrumpido.");
+                System.out.println("[System] Automatic song sending interrupted.");
             }
         }, "song-sender");
         songThread.start();
@@ -186,7 +206,10 @@ public class ChatNode {
 
     private void stopSong() {
         Thread current = songThread;
-        if (current != null && current.isAlive()) current.interrupt();
+        if (current != null && current.isAlive()) {
+            current.interrupt();
+            System.out.println("[System] Stop requested for song sending.");
+        }
     }
 
     private static String now() {
