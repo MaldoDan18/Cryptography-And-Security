@@ -18,8 +18,14 @@ public class ChatNode {
     private BufferedReader in;
     private PrintWriter out;
     private volatile boolean cryptoEnabled = false;
+    private volatile boolean noSecretEnabled = false;
     private volatile Thread songThread;
     private SecretKeySpec aesKey;
+    private String localPrivateKey;
+    private String localPublicKey;
+    private String peerPublicKey;
+    private String sharedSecret;
+    private String derivedKey;
 
     public ChatNode(Socket socket, String role) {
         this.socket = socket;
@@ -38,6 +44,7 @@ public class ChatNode {
             System.out.println("\nConnection ready. Commands:");
             System.out.println("  /crypto on   encrypt subsequent messages");
             System.out.println("  /crypto off  send subsequent messages as plaintext");
+            System.out.println("  /nosecret    show local cryptographic calculations");
             System.out.println("  /song        send the song line by line (demo)");
             System.out.println("  Any keyboard input stops song sending");
             System.out.println("  /exit        close the connection");
@@ -63,6 +70,13 @@ public class ChatNode {
                     setCryptoEnabled(true, true);
                 } else if (message.equalsIgnoreCase("/crypto off")) {
                     setCryptoEnabled(false, true);
+                } else if (message.equalsIgnoreCase("/nosecret")) {
+                    noSecretEnabled = !noSecretEnabled;
+                    System.out.println("[System] Transparent crypto view "
+                            + (noSecretEnabled ? "enabled" : "disabled") + ".");
+                    if (noSecretEnabled) {
+                        printCryptoDetails();
+                    }
                 } else if (message.equalsIgnoreCase("/song")) {
                     startSong();
                 } else if (message.equalsIgnoreCase("/stop-song")
@@ -86,15 +100,17 @@ public class ChatNode {
     private void establishSharedKey() throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("X25519");
         KeyPair localPair = generator.generateKeyPair();
-        String localPublic = Base64.getEncoder().encodeToString(localPair.getPublic().getEncoded());
+        localPrivateKey = encode(localPair.getPrivate().getEncoded());
+        localPublicKey = encode(localPair.getPublic().getEncoded());
 
         // Both peers send their public key first, then read the peer's key.
-        out.println("KEY:" + localPublic);
+        out.println("KEY:" + localPublicKey);
         String peerLine = in.readLine();
         if (peerLine == null || !peerLine.startsWith("KEY:")) {
             throw new IOException("A valid public key was not received.");
         }
-        byte[] peerBytes = Base64.getDecoder().decode(peerLine.substring(4));
+        peerPublicKey = peerLine.substring(4);
+        byte[] peerBytes = Base64.getDecoder().decode(peerPublicKey);
         PublicKey peerPublic = KeyFactory.getInstance("X25519")
                 .generatePublic(new X509EncodedKeySpec(peerBytes));
 
@@ -102,20 +118,28 @@ public class ChatNode {
         agreement.init(localPair.getPrivate());
         agreement.doPhase(peerPublic, true);
         byte[] sharedSecret = agreement.generateSecret();
+        this.sharedSecret = encode(sharedSecret);
 
         // Demo-only KDF: SHA-256(shared secret). For a production protocol, use HKDF.
         byte[] derived = MessageDigest.getInstance("SHA-256").digest(sharedSecret);
+        derivedKey = encode(derived);
         aesKey = new SecretKeySpec(derived, "AES");
 
         System.out.println("[Crypto] Local public key sent.");
         System.out.println("[Crypto] Shared secret calculated locally; it was not transmitted.");
         System.out.println("[Crypto] Both endpoints should derive the same key.");
+        if (noSecretEnabled) {
+            printCryptoDetails();
+        }
     }
 
     private synchronized void setCryptoEnabled(boolean enabled, boolean notifyPeer) {
         cryptoEnabled = enabled;
         System.out.println("[System] Encryption " + (enabled ? "enabled" : "disabled")
                 + " for subsequent outgoing messages.");
+        if (enabled && noSecretEnabled) {
+            printCryptoDetails();
+        }
         if (notifyPeer) {
             out.println("SYS:CRYPTO:" + (enabled ? "ON" : "OFF"));
             System.out.println("[System] The other endpoint was notified.");
@@ -222,6 +246,23 @@ public class ChatNode {
     private boolean isSongRunning() {
         Thread current = songThread;
         return current != null && current.isAlive();
+    }
+
+    private void printCryptoDetails() {
+        System.out.println("[Transparent Crypto - " + role + "] Local private key (never transmitted): "
+                + localPrivateKey);
+        System.out.println("[Transparent Crypto - " + role + "] Local public key sent: "
+                + localPublicKey);
+        System.out.println("[Transparent Crypto - " + role + "] Peer public key received: "
+                + peerPublicKey);
+        System.out.println("[Transparent Crypto - " + role + "] X25519 shared secret calculated locally: "
+                + sharedSecret);
+        System.out.println("[Transparent Crypto - " + role + "] SHA-256 derived AES key: "
+                + derivedKey);
+    }
+
+    private static String encode(byte[] value) {
+        return Base64.getEncoder().encodeToString(value);
     }
 
     private static String now() {
