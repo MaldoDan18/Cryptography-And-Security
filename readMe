@@ -16,6 +16,8 @@ key agreement, and optional AES-GCM encryption.
 - `Client.java` — Connects to the server and creates the client-side chat node.
 - `ChatNode.java` — Shared chat logic: input handling, message transmission,
   encryption, key agreement, and song sending.
+- `ChatWindow.java` — Swing graphical interface shared by the client and server,
+  with the chat area and action buttons.
 - `Cancion.java` — Contains the demonstration song lines sent by `/song`.
 - `DiffieHellman.java` — Separate educational example of classic
   Diffie–Hellman using intentionally small and insecure parameters. It is not
@@ -55,26 +57,26 @@ java Client <server-hostname-or-IP> 5000
 
 Only open TCP port `5000` in a trusted lab environment.
 
-## Commands
+## Graphical interface
 
-The following commands are available on either endpoint:
+After connecting, each endpoint opens a chat window. Type a message in the
+bottom field and press Enter or click **Send**. The right-hand panel contains:
+Messages sent by the local endpoint appear on the right; messages from the peer,
+identified as `CLIENT` or `SERVER`, appear on the left. System and cryptography
+notices appear in centered gray bubbles.
 
-- `/crypto on` — Enables AES-GCM encryption for subsequent outgoing messages.
-  The other endpoint is notified and enables encryption as well.
-- `/crypto off` — Disables encryption for subsequent outgoing messages on both
-  endpoints.
-- `/nosecret` — Toggles a local transparent view of the cryptographic process.
-  It displays the local private key, exchanged public keys, shared secret, and
-  derived AES key. These values are printed locally for educational purposes
-  and are not sent as additional network messages.
-- `/song` — Sends the lines in `Cancion.LINES` one at a time.
-- `/stopsong` — Available as a command when no song is running. While a song
-  is being sent, any keyboard input on the sending endpoint stops it.
-- `/stop-song` — Compatibility alias for `/stopsong`.
-- `/exit` — Closes the connection.
+- **Encryption: ON/OFF** — Toggles AES-GCM encryption for subsequent messages.
+  The other endpoint is notified and follows the same state.
+- **NoSecret: ON/OFF** — Toggles the local transparent cryptography view. It
+  displays the local private key, exchanged public keys, shared secret, and
+  derived AES key in the chat log. Public keys are exchanged for key agreement;
+  the private key, shared secret, and derived AES key remain local.
+- **Send song / Stop song** — Sends the lines from `Cancion.LINES` or stops
+  sending. Any keyboard key pressed while a song is being sent interrupts it.
+- **Exit** — Closes the connection.
 
-Normal messages are sent when Enter is pressed. A keyboard interruption while
-the song is running is handled by the sender and is not sent as a chat message.
+Actions are performed by the buttons and are not sent as chat messages. The
+application requires a graphical desktop environment to display the interface.
 
 ## Cryptography overview
 

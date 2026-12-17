@@ -6,20 +6,25 @@ import java.security.spec.X509EncodedKeySpec;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
-import java.util.Scanner;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.Cipher;
 import javax.crypto.KeyAgreement;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import javax.swing.SwingUtilities;
 
 public class ChatNode {
     private final Socket socket;
     private final String role;
+    private final CountDownLatch shutdownLatch = new CountDownLatch(1);
+    private final AtomicBoolean closing = new AtomicBoolean(false);
     private BufferedReader in;
     private PrintWriter out;
     private volatile boolean cryptoEnabled = false;
     private volatile boolean noSecretEnabled = false;
     private volatile Thread songThread;
+    private volatile ChatWindow window;
     private SecretKeySpec aesKey;
     private String localPrivateKey;
     private String localPublicKey;
@@ -37,63 +42,34 @@ public class ChatNode {
             in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
             out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
 
-            // X25519 key agreement runs at connection setup. This is not authenticated:
-            // a real deployment needs peer authentication to prevent MITM attacks.
-            establishSharedKey();
+            SwingUtilities.invokeAndWait(() -> {
+                window = new ChatWindow(this, role);
+                window.setVisible(true);
+            });
+            window.updateConnectionStatus("Connected as " + role + " - establishing secure session...");
 
-            System.out.println("\nConnection ready. Commands:");
-            System.out.println("  /crypto on   encrypt subsequent messages");
-            System.out.println("  /crypto off  send subsequent messages as plaintext");
-            System.out.println("  /nosecret    show local cryptographic calculations");
-            System.out.println("  /song        send the song line by line (demo)");
-            System.out.println("  Any keyboard input stops song sending");
-            System.out.println("  /exit        close the connection");
-            System.out.println("Note: each received message indicates PLAIN or ENCRYPTED.\n");
+            establishSharedKey();
+            window.updateConnectionStatus("Secure connection established - " + role);
 
             Thread receiver = new Thread(this::receiveLoop, "receiver");
             receiver.setDaemon(true);
             receiver.start();
 
-            Scanner scanner = new Scanner(System.in, StandardCharsets.UTF_8);
-
-            while (!socket.isClosed() && scanner.hasNextLine()) {
-                String message = scanner.nextLine();
-                if (isSongRunning()) {
-                    stopSong();
-                    continue;
-                }
-                if (message.equalsIgnoreCase("/exit")) {
-                    stopSong();
-                    out.println("SYS:EXIT");
-                    break;
-                } else if (message.equalsIgnoreCase("/crypto on")) {
-                    setCryptoEnabled(true, true);
-                } else if (message.equalsIgnoreCase("/crypto off")) {
-                    setCryptoEnabled(false, true);
-                } else if (message.equalsIgnoreCase("/nosecret")) {
-                    noSecretEnabled = !noSecretEnabled;
-                    System.out.println("[System] Transparent crypto view "
-                            + (noSecretEnabled ? "enabled" : "disabled") + ".");
-                    if (noSecretEnabled) {
-                        printCryptoDetails();
-                    }
-                } else if (message.equalsIgnoreCase("/song")) {
-                    startSong();
-                } else if (message.equalsIgnoreCase("/stop-song")
-                        || message.equalsIgnoreCase("/stopsong")) {
-                    stopSong();
-                } else if (!message.isEmpty()) {
-                    sendMessage(message);
-                }
-            }
-
-            scanner.close();
-            
+            shutdownLatch.await();
         } catch (Exception e) {
-            System.err.println("Error in " + role + ": " + e.getMessage());
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            log("Error in " + role + ": " + cause);
         } finally {
-            try { socket.close(); } catch (IOException ignored) {}
             stopSong();
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+            ChatWindow currentWindow = window;
+            if (currentWindow != null) {
+                currentWindow.disposeWindow();
+            }
+            shutdownLatch.countDown();
         }
     }
 
@@ -103,7 +79,6 @@ public class ChatNode {
         localPrivateKey = encode(localPair.getPrivate().getEncoded());
         localPublicKey = encode(localPair.getPublic().getEncoded());
 
-        // Both peers send their public key first, then read the peer's key.
         out.println("KEY:" + localPublicKey);
         String peerLine = in.readLine();
         if (peerLine == null || !peerLine.startsWith("KEY:")) {
@@ -117,36 +92,52 @@ public class ChatNode {
         KeyAgreement agreement = KeyAgreement.getInstance("X25519");
         agreement.init(localPair.getPrivate());
         agreement.doPhase(peerPublic, true);
-        byte[] sharedSecret = agreement.generateSecret();
-        this.sharedSecret = encode(sharedSecret);
+        byte[] secret = agreement.generateSecret();
+        sharedSecret = encode(secret);
 
-        // Demo-only KDF: SHA-256(shared secret). For a production protocol, use HKDF.
-        byte[] derived = MessageDigest.getInstance("SHA-256").digest(sharedSecret);
+        byte[] derived = MessageDigest.getInstance("SHA-256").digest(secret);
         derivedKey = encode(derived);
         aesKey = new SecretKeySpec(derived, "AES");
 
-        System.out.println("[Crypto] Local public key sent.");
-        System.out.println("[Crypto] Shared secret calculated locally; it was not transmitted.");
-        System.out.println("[Crypto] Both endpoints should derive the same key.");
+        log("[Crypto] X25519 key agreement completed.");
         if (noSecretEnabled) {
             printCryptoDetails();
         }
     }
 
-    private synchronized void setCryptoEnabled(boolean enabled, boolean notifyPeer) {
+    synchronized void setCryptoEnabled(boolean enabled, boolean notifyPeer) {
         cryptoEnabled = enabled;
-        System.out.println("[System] Encryption " + (enabled ? "enabled" : "disabled")
-                + " for subsequent outgoing messages.");
+        ChatWindow currentWindow = window;
+        if (currentWindow != null) {
+            currentWindow.updateEncryptionState(enabled);
+        }
+        log("[System] Encryption " + (enabled ? "enabled" : "disabled")
+                + " for subsequent messages.");
         if (enabled && noSecretEnabled) {
             printCryptoDetails();
         }
         if (notifyPeer) {
             out.println("SYS:CRYPTO:" + (enabled ? "ON" : "OFF"));
-            System.out.println("[System] The other endpoint was notified.");
+            log("[System] The other endpoint was notified.");
         }
     }
 
-    private synchronized void sendMessage(String plaintext) {
+    synchronized void toggleNoSecret() {
+        noSecretEnabled = !noSecretEnabled;
+        ChatWindow currentWindow = window;
+        if (currentWindow != null) {
+            currentWindow.updateNoSecretState(noSecretEnabled);
+        }
+        log("[System] Transparent crypto view " + (noSecretEnabled ? "enabled" : "disabled") + ".");
+        if (noSecretEnabled) {
+            printCryptoDetails();
+        }
+    }
+
+    synchronized void sendMessage(String plaintext) {
+        if (plaintext.isEmpty() || closing.get()) {
+            return;
+        }
         try {
             if (cryptoEnabled) {
                 byte[] nonce = new byte[12];
@@ -157,14 +148,14 @@ public class ChatNode {
                 byte[] packet = new byte[nonce.length + ciphertext.length];
                 System.arraycopy(nonce, 0, packet, 0, nonce.length);
                 System.arraycopy(ciphertext, 0, packet, nonce.length, ciphertext.length);
-                out.println("E:" + Base64.getEncoder().encodeToString(packet));
-                System.out.println("[Sent - " + now() + "] [Encrypted locally] " + plaintext);
+                out.println("E:" + encode(packet));
+                appendChatMessage("You", plaintext, true, true);
             } else {
-                out.println("P:" + Base64.getEncoder().encodeToString(plaintext.getBytes(StandardCharsets.UTF_8)));
-                System.out.println("[Sent - " + now() + "] [Plaintext] " + plaintext);
+                out.println("P:" + encode(plaintext.getBytes(StandardCharsets.UTF_8)));
+                appendChatMessage("You", plaintext, true, false);
             }
         } catch (Exception e) {
-            System.err.println("Message could not be sent: " + e.getMessage());
+            log("[Error] Message could not be sent: " + e.getMessage());
         }
     }
 
@@ -173,26 +164,30 @@ public class ChatNode {
             String line;
             while ((line = in.readLine()) != null) {
                 if (line.equals("SYS:EXIT")) {
-                    System.out.println("[System] The other endpoint closed the connection.");
+                    log("[System] The other endpoint closed the connection.");
+                    closeConnection(false);
                     break;
                 }
                 if (line.equals("SYS:CRYPTO:ON")) {
                     setCryptoEnabled(true, false);
-                    System.out.println("[System] The other endpoint enabled encryption.");
+                    log("[System] The other endpoint enabled encryption.");
                     continue;
                 }
                 if (line.equals("SYS:CRYPTO:OFF")) {
                     setCryptoEnabled(false, false);
-                    System.out.println("[System] The other endpoint disabled encryption.");
+                    log("[System] The other endpoint disabled encryption.");
                     continue;
                 }
                 if (line.startsWith("P:")) {
-                    String plaintext = new String(Base64.getDecoder().decode(line.substring(2)), StandardCharsets.UTF_8);
-                    System.out.println("[Received - " + now() + "] [Plaintext] : " + plaintext);
+                    String plaintext = new String(Base64.getDecoder().decode(line.substring(2)),
+                            StandardCharsets.UTF_8);
+                    appendChatMessage(peerName(), plaintext, false, false);
                 } else if (line.startsWith("E:")) {
                     try {
                         byte[] packet = Base64.getDecoder().decode(line.substring(2));
-                        if (packet.length < 13) throw new IllegalArgumentException("Encrypted packet is too short.");
+                        if (packet.length < 13) {
+                            throw new IllegalArgumentException("Encrypted packet is too short.");
+                        }
                         byte[] nonce = new byte[12];
                         byte[] ciphertext = new byte[packet.length - 12];
                         System.arraycopy(packet, 0, nonce, 0, 12);
@@ -200,65 +195,121 @@ public class ChatNode {
                         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                         cipher.init(Cipher.DECRYPT_MODE, aesKey, new GCMParameterSpec(128, nonce));
                         String plaintext = new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
-                        System.out.println("[Received - " + now() + "] [Encrypted] " + line.substring(2));
-                        System.out.println("[Locally decrypted - " + now() + "] : " + plaintext);
+                        appendChatMessage(peerName(), plaintext, false, true);
                     } catch (Exception ex) {
-                        System.out.println("[Received - " + now() + "] Message authentication/decryption failed.");
+                        log("[Error] Message authentication/decryption failed.");
                     }
                 } else {
-                    System.out.println("[System] Unknown packet received.");
+                    log("[System] Unknown packet received.");
                 }
             }
         } catch (IOException e) {
-            if (!socket.isClosed()) System.err.println("Connection closed: " + e.getMessage());
+            if (!socket.isClosed()) {
+                log("[Error] Connection closed: " + e.getMessage());
+            }
+        } finally {
+            closeConnection(false);
         }
     }
 
-    private void startSong() {
-        if (songThread != null && songThread.isAlive()) {
-            System.out.println("[System] A song is already being sent.");
+    void toggleSong() {
+        if (isSongRunning()) {
+            stopSong();
             return;
         }
+
         songThread = new Thread(() -> {
             try {
                 for (String line : Cancion.LINES) {
-                    if (Thread.currentThread().isInterrupted()) break;
+                    if (Thread.currentThread().isInterrupted()) {
+                        break;
+                    }
                     sendMessage(line);
                     Thread.sleep(1400);
                 }
-                System.out.println("[System] Song sending finished or was stopped.");
+                log("[System] Song sending finished.");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                System.out.println("[System] Automatic song sending interrupted.");
+                log("[System] Song sending interrupted.");
+            } finally {
+                updateSongState(false);
             }
         }, "song-sender");
         songThread.start();
+        updateSongState(true);
+        log("[System] Song sending started. Any key stops it.");
     }
 
-    private void stopSong() {
+    void stopSong() {
         Thread current = songThread;
         if (current != null && current.isAlive()) {
             current.interrupt();
-            System.out.println("[System] Stop requested for song sending.");
         }
     }
 
-    private boolean isSongRunning() {
+    boolean isSongRunning() {
         Thread current = songThread;
         return current != null && current.isAlive();
     }
 
+    void closeConnection(boolean notifyPeer) {
+        if (!closing.compareAndSet(false, true)) {
+            return;
+        }
+        stopSong();
+        if (notifyPeer && out != null) {
+            out.println("SYS:EXIT");
+        }
+        try {
+            socket.close();
+        } catch (IOException e) {
+            log("[Error] Could not close the connection: " + e.getMessage());
+        }
+        shutdownLatch.countDown();
+        ChatWindow currentWindow = window;
+        if (currentWindow != null) {
+            currentWindow.disposeWindow();
+        }
+    }
+
+    private void updateSongState(boolean sending) {
+        ChatWindow currentWindow = window;
+        if (currentWindow != null) {
+            currentWindow.updateSongState(sending);
+        }
+    }
+
     private void printCryptoDetails() {
-        System.out.println("[Transparent Crypto - " + role + "] Local private key (never transmitted): "
+        log("[Transparent Crypto - " + role + "] Local private key (never transmitted): "
                 + localPrivateKey);
-        System.out.println("[Transparent Crypto - " + role + "] Local public key sent: "
-                + localPublicKey);
-        System.out.println("[Transparent Crypto - " + role + "] Peer public key received: "
-                + peerPublicKey);
-        System.out.println("[Transparent Crypto - " + role + "] X25519 shared secret calculated locally: "
+        log("[Transparent Crypto - " + role + "] Local public key sent: " + localPublicKey);
+        log("[Transparent Crypto - " + role + "] Peer public key received: " + peerPublicKey);
+        log("[Transparent Crypto - " + role + "] X25519 shared secret calculated locally: "
                 + sharedSecret);
-        System.out.println("[Transparent Crypto - " + role + "] SHA-256 derived AES key: "
-                + derivedKey);
+        log("[Transparent Crypto - " + role + "] SHA-256 derived AES key: " + derivedKey);
+    }
+
+    private void log(String message) {
+        System.out.println(message);
+        ChatWindow currentWindow = window;
+        if (currentWindow != null) {
+            currentWindow.appendMessage(message);
+        }
+    }
+
+    private void appendChatMessage(String sender, String message, boolean outgoing,
+            boolean encrypted) {
+        String timestamp = now();
+        System.out.println("[" + sender + " - " + timestamp + "] "
+                + (encrypted ? "[Encrypted] " : "[Plaintext] ") + message);
+        ChatWindow currentWindow = window;
+        if (currentWindow != null) {
+            currentWindow.appendChatMessage(sender, message, outgoing, encrypted, timestamp);
+        }
+    }
+
+    private String peerName() {
+        return "CLIENT".equals(role) ? "SERVER" : "CLIENT";
     }
 
     private static String encode(byte[] value) {
