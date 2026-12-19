@@ -1,14 +1,21 @@
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.Font;
-import java.awt.FlowLayout;
 import java.awt.KeyboardFocusManager;
 import java.awt.KeyEventDispatcher;
 import java.awt.Color;
 import java.awt.Toolkit;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.util.ArrayList;
+import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JFrame;
@@ -17,14 +24,16 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JScrollBar;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 
 public final class ChatWindow extends JFrame {
     private final ChatNode chatNode;
-    private final JPanel conversation = new JPanel();
+    private final JPanel conversation = new ScrollablePanel();
     private final JScrollPane conversationScroll = new JScrollPane(conversation);
+    private final List<MessageEntry> messageHistory = new ArrayList<>();
     private final JTextField messageInput = new JTextField();
     private final JButton encryptionButton = new JButton();
     private final JButton noSecretButton = new JButton();
@@ -32,6 +41,7 @@ public final class ChatWindow extends JFrame {
     private final JLabel connectionStatus;
     private final KeyEventDispatcher songKeyGuard;
     private boolean encryptionEnabled;
+    private int lastBubbleWidth;
 
     public ChatWindow(ChatNode chatNode, String role) {
         super("Secure Chat - " + role);
@@ -61,9 +71,19 @@ public final class ChatWindow extends JFrame {
         conversation.setBackground(new Color(242, 239, 232));
         conversation.setBorder(BorderFactory.createEmptyBorder(10, 8, 10, 8));
         conversationScroll.setBorder(BorderFactory.createEmptyBorder());
-        conversationScroll.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_NEVER);
+        conversationScroll.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
         conversationScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         conversationScroll.getViewport().setBackground(conversation.getBackground());
+        conversationScroll.getViewport().addComponentListener(new ComponentAdapter() {
+            @Override
+            public void componentResized(ComponentEvent event) {
+                int width = conversationScroll.getViewport().getWidth();
+                if (width > 0 && width != lastBubbleWidth) {
+                    lastBubbleWidth = width;
+                    rebuildConversation(false, conversationScroll.getVerticalScrollBar().getValue());
+                }
+            }
+        });
 
         JPanel chatPanel = new JPanel(new BorderLayout(8, 8));
         chatPanel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 6));
@@ -135,55 +155,207 @@ public final class ChatWindow extends JFrame {
     }
 
     void appendMessage(String message) {
-        addBubble("System", message, false, true);
+        addBubble(oneLine(message), false, true, false);
     }
 
-    void appendChatMessage(String sender, String message, boolean outgoing, boolean encrypted,
-            String timestamp) {
-        addBubble(sender, (encrypted ? "Encrypted" : "Plaintext") + " - " + message
-                + "  (" + timestamp + ")", outgoing, false);
+    void appendChatMessage(String message, boolean outgoing, boolean encrypted) {
+        addBubble((encrypted ? "[Encrypted] - " : "[Plaintext] - ") + oneLine(message),
+                outgoing, false, false);
     }
 
-    private void addBubble(String sender, String message, boolean outgoing, boolean system) {
+    void appendEncryptedNotification(String message, boolean outgoing) {
+        addBubble("[Encrypted] - " + oneLine(message), outgoing, false, true);
+    }
+
+    void appendDecryptedMessage(String message) {
+        addBubble("[Decrypted] - " + oneLine(message), false, false, false);
+    }
+
+    private void addBubble(String message, boolean outgoing, boolean system, boolean encryptedNotice) {
         onEventThread(() -> {
-            JPanel row = new JPanel(new FlowLayout(
-                    system ? FlowLayout.CENTER : outgoing ? FlowLayout.RIGHT : FlowLayout.LEFT, 8, 4));
-            row.setOpaque(false);
-            row.setAlignmentX(LEFT_ALIGNMENT);
-
-            JPanel bubble = new JPanel();
-            bubble.setLayout(new BoxLayout(bubble, BoxLayout.Y_AXIS));
-            bubble.setBorder(BorderFactory.createEmptyBorder(7, 10, 7, 10));
-            bubble.setBackground(system
-                    ? new Color(218, 218, 218)
-                    : outgoing ? new Color(212, 239, 203) : Color.WHITE);
-
-            if (!system && !outgoing) {
-                JLabel senderLabel = new JLabel(sender);
-                senderLabel.setFont(senderLabel.getFont().deriveFont(Font.BOLD, 11f));
-                senderLabel.setAlignmentX(LEFT_ALIGNMENT);
-                bubble.add(senderLabel);
-            }
-
-            JTextArea body = new JTextArea(message);
-            body.setEditable(false);
-            body.setFocusable(false);
-            body.setLineWrap(true);
-            body.setWrapStyleWord(true);
-            body.setOpaque(false);
-            body.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, system ? 12 : 14));
-            body.setColumns(system ? 58 : 38);
-            body.setAlignmentX(LEFT_ALIGNMENT);
-            bubble.add(body);
-
-            row.add(bubble);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
-            conversation.add(row);
+            JScrollBar scrollBar = conversationScroll.getVerticalScrollBar();
+            boolean followLatest = scrollBar.getValue() + scrollBar.getVisibleAmount()
+                    >= scrollBar.getMaximum() - 4;
+            MessageEntry entry = new MessageEntry(message, outgoing, system, encryptedNotice);
+            messageHistory.add(entry);
+            int availableWidth = availableChatWidth();
+            conversation.add(createMessageRow(entry, availableWidth));
             conversation.revalidate();
             conversation.repaint();
-            conversationScroll.getVerticalScrollBar()
-                    .setValue(conversationScroll.getVerticalScrollBar().getMaximum());
+            if (followLatest) {
+                SwingUtilities.invokeLater(() ->
+                        scrollBar.setValue(scrollBar.getMaximum()));
+            }
         });
+    }
+
+    private void rebuildConversation(boolean followLatest, int previousScrollValue) {
+        int availableWidth = availableChatWidth();
+        conversation.removeAll();
+        for (MessageEntry entry : messageHistory) {
+            conversation.add(createMessageRow(entry, availableWidth));
+        }
+        conversation.revalidate();
+        conversation.repaint();
+
+        SwingUtilities.invokeLater(() -> {
+            JScrollBar scrollBar = conversationScroll.getVerticalScrollBar();
+            scrollBar.setValue(followLatest
+                    ? scrollBar.getMaximum()
+                    : Math.min(previousScrollValue, scrollBar.getMaximum()));
+        });
+    }
+
+    private JPanel createMessageRow(MessageEntry entry, int availableWidth) {
+        JPanel row = new JPanel(new BorderLayout());
+        row.setOpaque(false);
+        row.setBorder(BorderFactory.createEmptyBorder(0, 0, 12, 0));
+
+        double widthRatio = entry.system || entry.encryptedNotice ? 0.78 : 0.68;
+        int bubbleWidth = Math.max(1, (int) (availableWidth * widthRatio));
+        int textWidth = Math.max(1, bubbleWidth - 24);
+        Font textFont = new Font(Font.SANS_SERIF, Font.PLAIN, 13);
+        JTextArea body = new JTextArea(entry.message);
+        body.setEditable(false);
+        body.setFocusable(false);
+        body.setLineWrap(true);
+        body.setWrapStyleWord(false);
+        body.setOpaque(false);
+        body.setFont(textFont);
+        body.setColumns(1);
+        body.setRows(1);
+        body.setBorder(BorderFactory.createEmptyBorder());
+
+        FontMetrics metrics = body.getFontMetrics(textFont);
+        int lineCount = wrappedLineCount(entry.message, metrics, textWidth);
+        int bodyHeight = Math.max(metrics.getHeight(), lineCount * metrics.getHeight());
+        body.setPreferredSize(new Dimension(textWidth, bodyHeight));
+        body.setMinimumSize(new Dimension(textWidth, bodyHeight));
+        body.setMaximumSize(new Dimension(textWidth, bodyHeight));
+
+        Color bubbleColor = entry.encryptedNotice
+                ? new Color(207, 220, 228)
+                : entry.system ? new Color(218, 218, 218)
+                : entry.outgoing ? new Color(212, 239, 203) : Color.WHITE;
+        JPanel bubble = new RoundedPanel(bubbleColor);
+        bubble.setLayout(new BorderLayout());
+        bubble.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        bubble.add(body, BorderLayout.CENTER);
+        bubble.setPreferredSize(new Dimension(bubbleWidth, bodyHeight + 16));
+        bubble.setMinimumSize(new Dimension(bubbleWidth, bodyHeight + 16));
+        bubble.setMaximumSize(new Dimension(bubbleWidth, bodyHeight + 16));
+
+        if (entry.system || entry.encryptedNotice) {
+            row.add(bubble, BorderLayout.CENTER);
+        } else {
+            row.add(bubble, entry.outgoing ? BorderLayout.EAST : BorderLayout.WEST);
+        }
+        int rowHeight = bodyHeight + 28;
+        row.setPreferredSize(new Dimension(availableWidth, rowHeight));
+        row.setMinimumSize(new Dimension(availableWidth, rowHeight));
+        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, rowHeight));
+        return row;
+    }
+
+    private static final class RoundedPanel extends JPanel {
+        private final Color fillColor;
+
+        private RoundedPanel(Color fillColor) {
+            this.fillColor = fillColor;
+            setOpaque(false);
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            Graphics2D graphics2D = (Graphics2D) graphics.create();
+            graphics2D.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                    RenderingHints.VALUE_ANTIALIAS_ON);
+            graphics2D.setColor(fillColor);
+            graphics2D.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 16, 16);
+            graphics2D.dispose();
+        }
+    }
+
+    private int availableChatWidth() {
+        int viewportWidth = conversationScroll.getViewport().getWidth();
+        return viewportWidth > 0 ? Math.max(1, viewportWidth - 20) : 220;
+    }
+
+    private static int wrappedLineCount(String text, FontMetrics metrics, int width) {
+        int lines = 1;
+        int currentWidth = 0;
+        String[] words = text.split(" ", -1);
+        for (String word : words) {
+            int wordWidth = metrics.stringWidth(word);
+            if (wordWidth > width) {
+                if (currentWidth > 0) {
+                    lines++;
+                    currentWidth = 0;
+                }
+                for (int i = 0; i < word.length(); i++) {
+                    int charWidth = metrics.charWidth(word.charAt(i));
+                    if (currentWidth + charWidth > width && currentWidth > 0) {
+                        lines++;
+                        currentWidth = 0;
+                    }
+                    currentWidth += charWidth;
+                }
+            } else if (currentWidth == 0) {
+                currentWidth = wordWidth;
+            } else if (currentWidth + metrics.charWidth(' ') + wordWidth <= width) {
+                currentWidth += metrics.charWidth(' ') + wordWidth;
+            } else {
+                lines++;
+                currentWidth = wordWidth;
+            }
+        }
+        return lines;
+    }
+
+    private static final class MessageEntry {
+        private final String message;
+        private final boolean outgoing;
+        private final boolean system;
+        private final boolean encryptedNotice;
+
+        private MessageEntry(String message, boolean outgoing, boolean system, boolean encryptedNotice) {
+            this.message = oneLine(message);
+            this.outgoing = outgoing;
+            this.system = system;
+            this.encryptedNotice = encryptedNotice;
+        }
+    }
+
+    private static final class ScrollablePanel extends JPanel implements javax.swing.Scrollable {
+        @Override
+        public Dimension getPreferredScrollableViewportSize() {
+            return getPreferredSize();
+        }
+
+        @Override
+        public int getScrollableUnitIncrement(java.awt.Rectangle visibleRect, int orientation, int direction) {
+            return 24;
+        }
+
+        @Override
+        public int getScrollableBlockIncrement(java.awt.Rectangle visibleRect, int orientation, int direction) {
+            return Math.max(24, visibleRect.height - 24);
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportWidth() {
+            return true;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportHeight() {
+            return false;
+        }
+    }
+
+    private static String oneLine(String message) {
+        return message.replaceAll("\\R+", " ").trim();
     }
 
     void updateConnectionStatus(String status) {

@@ -112,13 +112,12 @@ public class ChatNode {
             currentWindow.updateEncryptionState(enabled);
         }
         log("[System] Encryption " + (enabled ? "enabled" : "disabled")
-                + " for subsequent messages.");
+                + (notifyPeer ? "; notifying the other endpoint." : "; synchronized with the peer."));
         if (enabled && noSecretEnabled) {
             printCryptoDetails();
         }
         if (notifyPeer) {
             out.println("SYS:CRYPTO:" + (enabled ? "ON" : "OFF"));
-            log("[System] The other endpoint was notified.");
         }
     }
 
@@ -148,11 +147,13 @@ public class ChatNode {
                 byte[] packet = new byte[nonce.length + ciphertext.length];
                 System.arraycopy(nonce, 0, packet, 0, nonce.length);
                 System.arraycopy(ciphertext, 0, packet, nonce.length, ciphertext.length);
-                out.println("E:" + encode(packet));
-                appendChatMessage("You", plaintext, true, true);
+                String encryptedText = encode(packet);
+                out.println("E:" + encryptedText);
+                appendChatMessage(plaintext, true, false);
+                appendEncryptedNotification(encryptedText, true);
             } else {
                 out.println("P:" + encode(plaintext.getBytes(StandardCharsets.UTF_8)));
-                appendChatMessage("You", plaintext, true, false);
+                appendChatMessage(plaintext, true, false);
             }
         } catch (Exception e) {
             log("[Error] Message could not be sent: " + e.getMessage());
@@ -170,21 +171,21 @@ public class ChatNode {
                 }
                 if (line.equals("SYS:CRYPTO:ON")) {
                     setCryptoEnabled(true, false);
-                    log("[System] The other endpoint enabled encryption.");
                     continue;
                 }
                 if (line.equals("SYS:CRYPTO:OFF")) {
                     setCryptoEnabled(false, false);
-                    log("[System] The other endpoint disabled encryption.");
                     continue;
                 }
                 if (line.startsWith("P:")) {
                     String plaintext = new String(Base64.getDecoder().decode(line.substring(2)),
                             StandardCharsets.UTF_8);
-                    appendChatMessage(peerName(), plaintext, false, false);
+                    appendChatMessage(plaintext, false, false);
                 } else if (line.startsWith("E:")) {
                     try {
-                        byte[] packet = Base64.getDecoder().decode(line.substring(2));
+                        String encryptedText = line.substring(2);
+                        byte[] packet = Base64.getDecoder().decode(encryptedText);
+                        appendEncryptedNotification(encryptedText, false);
                         if (packet.length < 13) {
                             throw new IllegalArgumentException("Encrypted packet is too short.");
                         }
@@ -195,7 +196,7 @@ public class ChatNode {
                         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                         cipher.init(Cipher.DECRYPT_MODE, aesKey, new GCMParameterSpec(128, nonce));
                         String plaintext = new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
-                        appendChatMessage(peerName(), plaintext, false, true);
+                        appendDecryptedMessage(plaintext);
                     } catch (Exception ex) {
                         log("[Error] Message authentication/decryption failed.");
                     }
@@ -297,14 +298,32 @@ public class ChatNode {
         }
     }
 
-    private void appendChatMessage(String sender, String message, boolean outgoing,
-            boolean encrypted) {
+    private void appendChatMessage(String message, boolean outgoing, boolean encrypted) {
         String timestamp = now();
-        System.out.println("[" + sender + " - " + timestamp + "] "
+        System.out.println("[" + (outgoing ? "You" : peerName()) + " - " + timestamp + "] "
                 + (encrypted ? "[Encrypted] " : "[Plaintext] ") + message);
         ChatWindow currentWindow = window;
         if (currentWindow != null) {
-            currentWindow.appendChatMessage(sender, message, outgoing, encrypted, timestamp);
+            currentWindow.appendChatMessage(message, outgoing, encrypted);
+        }
+    }
+
+    private void appendEncryptedNotification(String message, boolean outgoing) {
+        String timestamp = now();
+        System.out.println("[" + (outgoing ? "You" : peerName()) + " - " + timestamp
+                + "] [Encrypted] " + message);
+        ChatWindow currentWindow = window;
+        if (currentWindow != null) {
+            currentWindow.appendEncryptedNotification(message, outgoing);
+        }
+    }
+
+    private void appendDecryptedMessage(String message) {
+        String timestamp = now();
+        System.out.println("[" + peerName() + " - " + timestamp + "] [Decrypted] - " + message);
+        ChatWindow currentWindow = window;
+        if (currentWindow != null) {
+            currentWindow.appendDecryptedMessage(message);
         }
     }
 

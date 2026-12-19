@@ -61,9 +61,14 @@ Only open TCP port `5000` in a trusted lab environment.
 
 After connecting, each endpoint opens a chat window. Type a message in the
 bottom field and press Enter or click **Send**. The right-hand panel contains:
-Messages sent by the local endpoint appear on the right; messages from the peer,
-identified as `CLIENT` or `SERVER`, appear on the left. System and cryptography
-notices appear in centered gray bubbles.
+Messages sent by the local endpoint appear on the right and messages from the
+peer appear on the left. Message bubbles use no more than 70% of the chat width,
+wrap their text to fit, and have spacing between messages. Gray system notices
+and blue encrypted-packet notices are centered and use no more than 80% of the
+chat width. The vertical scrollbar can be used to browse the conversation
+history. When encryption is enabled, the sender sees the plaintext followed by
+the encrypted packet; the receiver sees the encrypted packet followed by its
+decrypted text.
 
 - **Encryption: ON/OFF** — Toggles AES-GCM encryption for subsequent messages.
   The other endpoint is notified and follows the same state.
