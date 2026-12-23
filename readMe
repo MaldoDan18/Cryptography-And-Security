@@ -79,9 +79,8 @@ decrypted text.
 - **Encryption: ON/OFF** — Toggles AES-GCM encryption for subsequent messages.
   The other endpoint is notified and follows the same state.
 - **NoSecret: ON/OFF** — Toggles the local transparent cryptography view. It
-  displays the local private key, exchanged public keys, shared secret, and
-  derived AES key in the chat log. Public keys are exchanged for key agreement;
-  the private key, shared secret, and derived AES key remain local.
+  displays the exchanged public keys. Private keys, the shared secret, and the
+  derived AES key remain local and are not displayed or transmitted.
 - **Send song / Stop song** — Sends the lines from `Cancion.LINES` or stops
   sending. Any keyboard key pressed while a song is being sent interrupts it.
 - **Exit** — Closes the connection.
@@ -98,6 +97,12 @@ application requires a graphical desktop environment to display the interface.
 4. SHA-256 is applied to the shared secret to derive the AES key.
 5. When enabled, messages are encrypted with AES-GCM. Each encrypted message
    uses a fresh nonce and includes an authentication tag.
+
+With encryption disabled, chat messages are sent as raw UTF-8 lines so a local
+Wireshark capture can show the plaintext. With encryption enabled, the nonce,
+ciphertext, and authentication tag are Base64-encoded and sent with an `E:`
+marker. Base64 is only a transport representation, not encryption. Messages
+beginning with reserved protocol markers are escaped to keep framing unambiguous.
 
 X25519 is a modern Diffie–Hellman-family key agreement. The chat performs this
 exchange when the connection starts, even if encryption is initially disabled.

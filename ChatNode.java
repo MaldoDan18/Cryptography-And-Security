@@ -26,11 +26,8 @@ public class ChatNode {
     private volatile Thread songThread;
     private volatile ChatWindow window;
     private SecretKeySpec aesKey;
-    private String localPrivateKey;
     private String localPublicKey;
     private String peerPublicKey;
-    private String sharedSecret;
-    private String derivedKey;
 
     public ChatNode(Socket socket, String role) {
         this.socket = socket;
@@ -76,7 +73,6 @@ public class ChatNode {
     private void establishSharedKey() throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("X25519");
         KeyPair localPair = generator.generateKeyPair();
-        localPrivateKey = encode(localPair.getPrivate().getEncoded());
         localPublicKey = encode(localPair.getPublic().getEncoded());
 
         out.println("KEY:" + localPublicKey);
@@ -93,10 +89,8 @@ public class ChatNode {
         agreement.init(localPair.getPrivate());
         agreement.doPhase(peerPublic, true);
         byte[] secret = agreement.generateSecret();
-        sharedSecret = encode(secret);
 
         byte[] derived = MessageDigest.getInstance("SHA-256").digest(secret);
-        derivedKey = encode(derived);
         aesKey = new SecretKeySpec(derived, "AES");
 
         log("[Crypto] X25519 key agreement completed.");
@@ -152,7 +146,10 @@ public class ChatNode {
                 appendChatMessage(plaintext, true, false);
                 appendEncryptedNotification(encryptedText, true);
             } else {
-                out.println("P:" + encode(plaintext.getBytes(StandardCharsets.UTF_8)));
+                String wireMessage = requiresPlaintextEscape(plaintext)
+                        ? "P:" + encode(plaintext.getBytes(StandardCharsets.UTF_8))
+                        : plaintext;
+                out.println(wireMessage);
                 appendChatMessage(plaintext, true, false);
             }
         } catch (Exception e) {
@@ -177,11 +174,7 @@ public class ChatNode {
                     setCryptoEnabled(false, false);
                     continue;
                 }
-                if (line.startsWith("P:")) {
-                    String plaintext = new String(Base64.getDecoder().decode(line.substring(2)),
-                            StandardCharsets.UTF_8);
-                    appendChatMessage(plaintext, false, false);
-                } else if (line.startsWith("E:")) {
+                if (line.startsWith("E:")) {
                     try {
                         String encryptedText = line.substring(2);
                         byte[] packet = Base64.getDecoder().decode(encryptedText);
@@ -200,8 +193,16 @@ public class ChatNode {
                     } catch (Exception ex) {
                         log("[Error] Message authentication/decryption failed.");
                     }
+                } else if (line.startsWith("P:")) {
+                    try {
+                        String plaintext = new String(Base64.getDecoder().decode(line.substring(2)),
+                                StandardCharsets.UTF_8);
+                        appendChatMessage(plaintext, false, false);
+                    } catch (IllegalArgumentException ex) {
+                        log("[Error] Invalid escaped plaintext message received.");
+                    }
                 } else {
-                    log("[System] Unknown packet received.");
+                    appendChatMessage(line, false, false);
                 }
             }
         } catch (IOException e) {
@@ -281,13 +282,10 @@ public class ChatNode {
     }
 
     private void printCryptoDetails() {
-        log("[Transparent Crypto - " + role + "] Local private key (never transmitted): "
-                + localPrivateKey);
         log("[Transparent Crypto - " + role + "] Local public key sent: " + localPublicKey);
         log("[Transparent Crypto - " + role + "] Peer public key received: " + peerPublicKey);
-        log("[Transparent Crypto - " + role + "] X25519 shared secret calculated locally: "
-                + sharedSecret);
-        log("[Transparent Crypto - " + role + "] SHA-256 derived AES key: " + derivedKey);
+        log("[Transparent Crypto - " + role
+                + "] Private key, shared secret, and derived AES key remain local and are not displayed.");
     }
 
     private void log(String message) {
@@ -329,6 +327,10 @@ public class ChatNode {
 
     private String peerName() {
         return "CLIENT".equals(role) ? "SERVER" : "CLIENT";
+    }
+
+    private static boolean requiresPlaintextEscape(String message) {
+        return message.startsWith("E:") || message.startsWith("P:") || message.startsWith("SYS:");
     }
 
     private static String encode(byte[] value) {
