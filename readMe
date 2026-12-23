@@ -63,6 +63,10 @@ Only open TCP port `5000` in a trusted lab environment.
 
 After connecting, each endpoint opens a chat window. Type a message in the
 bottom field and press Enter or click **Send**. The right-hand panel contains:
+The interface uses Poppins when it is installed, otherwise it falls back to the
+system sans-serif font. The chat area and options panel have subtly different
+warm-gray backgrounds. The message field and Send button have rounded corners,
+and the conversation history uses a slim scrollbar.
 Messages sent by the local endpoint appear on the right and messages from the
 peer appear on the left. Message bubbles use no more than 70% of the chat width,
 wrap their text to fit, and have spacing between messages. Gray system notices
